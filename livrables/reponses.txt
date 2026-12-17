@@ -1,0 +1,57 @@
+====================================================================
+TP3 ShopSmart — Réponses aux questions (Étapes 1 et 4)
+====================================================================
+
+--------------------------------------------------------------------
+ÉTAPE 1 — DIAGNOSTIC DU LEGACY CODE
+--------------------------------------------------------------------
+
+1. Combien de responsabilités distinctes identifiez-vous dans traiterCommande ? Nommez-les.
+On identifie 6 responsabilités distinctes dans la méthode traiterCommande (God Method) :
+  1) Calcul du total de la commande (calcul du total HT, remise fidélité conditionnelle, TVA, total TTC).
+  2) Traitement du paiement (comportement spécifique selon le mode : CB, PayPal ou Virement).
+  3) Persistance en base de données MySQL (ouverture de connexion JDBC, requête SQL INSERT préparée).
+  4) Génération et affichage de la facture.
+  5) Envoi de l'email de confirmation au client.
+  6) Journalisation (log horodaté de la commande).
+
+2. Repérez les trois blocs de calcul du total (un par catégorie). Qu'ont-ils exactement en commun ? Qu'est-ce qui change réellement d'un bloc à l'autre ?
+- En commun : ils appliquent exactement la même formule en 5 étapes :
+  totalHT = quantite * prixUnitaire ;
+  remise = (quantite >= seuilRemise) ? totalHT * tauxRemise : 0 ;
+  apresRemise = totalHT - remise ;
+  tva = apresRemise * tauxTVA ;
+  totalTTC = apresRemise + tva.
+- Ce qui change : uniquement trois paramètres numériques par catégorie :
+  * ELECTRONIQUE : seuil = 3, tauxRemise = 0.05 (5 %), tauxTVA = 0.20 (20 %)
+  * VETEMENT     : seuil = 2, tauxRemise = 0.10 (10 %), tauxTVA = 0.20 (20 %)
+  * ALIMENTAIRE  : seuil = 5, tauxRemise = 0.02 (2 %), tauxTVA = 0.055 (5,5 %)
+
+3. Si ShopSmart ajoute un nouveau mode de paiement (ex. Apple Pay), combien de blocs de code faut-il toucher aujourd'hui ? Est-ce risqué ?
+Il faut modifier directement la méthode traiterCommande dans GestionnaireCommandeShopSmart en ajoutant une branche else if dans le bloc de paiement.
+Oui, c'est risqué : on modifie une méthode monolithique contenant déjà 6 responsabilités (calcul, SQL, facture, email, log), ce qui augmente le risque de régression ou d'effet de bord sur des parties sans rapport avec le paiement.
+
+4. Si l'équipe décide de remplacer la remise fidélité électronique de 5% par 7%, où faut-il aller modifier le code ?
+Dans le code legacy, il faut modifier la ligne 39 de legacy/GestionnaireCommandeShopSmart.java (dans le bloc if (categorie.equals("ELECTRONIQUE")) de traiterCommande) et remplacer 0.05 par 0.07.
+(Dans le code refactoré, cette modification est isolée dans CalculateurPrix.calculerPourCategorie pour la catégorie "ELECTRONIQUE".)
+
+--------------------------------------------------------------------
+ÉTAPE 4 / SECTION 4 — QUESTIONS DE SYNTHÈSE
+--------------------------------------------------------------------
+
+8. Quel principe de conception est illustré par le fait que CalculateurPrix ne connaît ni la base, ni le paiement, ni la facture ?
+Le Principe de Responsabilité Unique (SRP — Single Responsibility Principle), accompagné de la séparation des préoccupations (Separation of Concerns) et du faible couplage. CalculateurPrix n'a qu'une seule responsabilité (le calcul tarifaire) et une seule raison de changer.
+
+9. Reprenez votre réponse de l'étape 3 (ajout d'Apple Pay) : quelle(s) classe(s) faut-il modifier ou ajouter, et laquelle ne serait pas touchée ? Quel principe SOLID cela illustre-t-il ?
+- À ajouter : une nouvelle classe PaiementApplePay implémentant l'interface ModePaiement.
+- À mettre à jour pour l'enregistrement : ajouter l'entrée "APPLE_PAY" -> new PaiementApplePay() dans la Map<String, ModePaiement> (dans le constructeur par défaut de GestionnaireCommandeShopSmart, ou fournie depuis l'extérieur via le constructeur paramétré).
+- Classes NON touchées : la méthode traiterCommande de GestionnaireCommandeShopSmart, l'interface ModePaiement, PaiementCB, PaiementPayPal, PaiementVirement, ainsi que CalculateurPrix, CommandeRepository, FactureService, NotificationService et JournalService.
+- Principe SOLID illustré : le principe Ouvert/Fermé (OCP — Open/Closed Principle) : ouvert à l'extension (ajout d'une nouvelle implémentation), fermé à la modification (aucun changement dans le cœur du traitement de commande). Cela s'appuie également sur l'Inversion de Dépendance (DIP) via l'interface ModePaiement.
+
+10. Pourquoi n'a-t-on PAS appliqué Introduce Interface au calcul du total, alors qu'on l'a appliqué au paiement ? Reformulez la différence avec vos propres mots.
+Parce que les catégories de produits partagent un seul et même algorithme de calcul : seules des données numériques (seuil de remise, taux de remise, taux de TVA) varient. Créer une interface et trois classes pour une formule identique dupliquerait le code et constituerait de la sur-ingénierie (principe YAGNI). Une méthode paramétrée (Extract Method) suffit.
+À l'inverse, chaque mode de paiement exécute un vrai comportement différent (messages, vérifications, statut validé ou en attente) : c'est une variation de comportement, ce qui justifie l'introduction d'une interface et du polymorphisme.
+
+11. CommandeRepository est la seule classe qui connaît MySQL. En quoi cela facilite-t-il un futur changement de base de données ou l'écriture d'un test sans base réelle ?
+- Changement de base de données : tout le code dépendant de MySQL et de JDBC (URL, identifiants, DriverManager, PreparedStatement, SQL) étant encapsulé dans une seule classe, migrer vers un autre SGBD (PostgreSQL, SQLite) ou un autre mécanisme de persistance n'impacte ni l'orchestrateur ni les services métier.
+- Écriture de tests sans base réelle : les autres composants (comme CalculateurPrix) peuvent être testés unitairement sans MySQL. De plus, comme la persistance est isolée dans CommandeRepository et injectée dans GestionnaireCommandeShopSmart, on peut facilement substituer un faux repository (stub/mock en mémoire) pendant les tests sans nécessiter de serveur MySQL actif.
